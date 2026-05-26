@@ -3,10 +3,12 @@ import { StyleSheet, Text, TextInput, View, TouchableOpacity, ScrollView, Alert,
 import * as ImagePicker from 'expo-image-picker';
 import Checkbox from 'expo-checkbox';
 import { Picker } from '@react-native-picker/picker';
+import { useIsFocused } from '@react-navigation/native';
 import { database } from '../services/database';
 
 export default function CadastroScreen({ navigation, route }) {
   const produtoParaEditar = route.params?.produto;
+  const isFocused = useIsFocused();
 
   // Estados dos campos do formulário
   const [nome, setNome] = useState('');
@@ -20,6 +22,29 @@ export default function CadastroScreen({ navigation, route }) {
   const [custoFrete, setCustoFrete] = useState('0');
   const [custoReparo, setCustoReparo] = useState('0');
   const [aCaminho, setACaminho] = useState(false);
+  
+  // Lista de fornecedores do banco
+  const [listaFornecedores, setListaFornecedores] = useState([]);
+
+  // Carrega fornecedores dinamicamente do banco de dados
+  const carregarFornecedores = () => {
+    try {
+      const fornecedoresDoBanco = database.getAllSync('SELECT nome FROM fornecedores ORDER BY nome ASC');
+      setListaFornecedores(fornecedoresDoBanco);
+      
+      // Define o primeiro como padrão se for um novo cadastro
+      if (!produtoParaEditar && fornecedoresDoBanco.length > 0 && !origem) {
+        setOrigem(fornecedoresDoBanco[0].nome);
+      }
+    } catch (error) {
+      console.error("Erro ao buscar fornecedores:", error);
+    }
+  };
+
+  // Atualiza a lista sempre que a tela ganha foco
+  useEffect(() => {
+    if (isFocused) carregarFornecedores();
+  }, [isFocused]);
 
   // Monitora se veio algum produto da listagem para ativar o modo de Edição
   useEffect(() => {
@@ -38,7 +63,6 @@ export default function CadastroScreen({ navigation, route }) {
     }
   }, [produtoParaEditar]);
 
-  // Função para abrir a galeria e selecionar uma imagem
   const selecionarImagem = async () => {
     let result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
@@ -49,7 +73,6 @@ export default function CadastroScreen({ navigation, route }) {
     if (!result.canceled) setImagem(result.assets[0].uri);
   };
 
-  // Função para Salvar (Insert) ou Atualizar (Update) no SQLite
   const salvar = () => {
     if (!nome || !investido || !venda) {
       Alert.alert("Campos obrigatórios", "Por favor, preencha o Nome, Valor Investido e Preço de Venda.");
@@ -94,7 +117,6 @@ export default function CadastroScreen({ navigation, route }) {
     }
   };
 
-  // Função para Excluir o produto diretamente do banco
   const deletar = () => {
     Alert.alert("Excluir Produto", "Tem certeza que deseja apagar permanentemente?", [
       { text: "Cancelar", style: "cancel" },
@@ -109,7 +131,7 @@ export default function CadastroScreen({ navigation, route }) {
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.scrollContainer} showsVerticalScrollIndicator={false}>
         
-        {/* Seletor de Foto do Produto */}
+        {/* Seletor de Foto */}
         <TouchableOpacity style={styles.imagePicker} onPress={selecionarImagem}>
           {imagem ? (
             <Image source={{ uri: imagem }} style={styles.imgPreview} />
@@ -137,10 +159,21 @@ export default function CadastroScreen({ navigation, route }) {
           </View>
         </View>
 
-        {/* Origem / Fornecedor */}
+        {/* RÓTULO ALTERADO: Origem / Fornecedor Dinâmico */}
         <View style={styles.inputGroup}>
-          <Text style={styles.inputLabel}>Origem / Fornecedor</Text>
-          <TextInput style={styles.inputField} placeholder="Ex: Eder Iphones / Leilão" placeholderTextColor="#a0a0a0" value={origem} onChangeText={setOrigem} />
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <Text style={[styles.inputLabel, { marginBottom: 0 }]}>Origem / Fornecedor</Text>
+            <TouchableOpacity onPress={() => navigation.navigate('Fornecedores')}>
+              <Text style={styles.btnGerenciarText}>+ Adicionar Novo</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.pickerContainer}>
+            <Picker selectedValue={origem} onValueChange={(item) => setOrigem(item)}>
+              {listaFornecedores.map((forn, idx) => (
+                <Picker.Item key={idx} label={forn.nome} value={forn.nome} />
+              ))}
+            </Picker>
+          </View>
         </View>
 
         {/* Canal de Venda Principal */}
@@ -158,19 +191,16 @@ export default function CadastroScreen({ navigation, route }) {
 
         <Text style={styles.sectionTitle}>Custos e Precificação</Text>
 
-        {/* Valor de Custo Unitário */}
         <View style={styles.inputGroup}>
           <Text style={styles.inputLabel}>Valor de Custo Unitário (R$)</Text>
           <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#a0a0a0" value={investido} onChangeText={setInvestido} />
         </View>
 
-        {/* Preço de Venda Unitário */}
         <View style={styles.inputGroup}>
           <Text style={styles.inputLabel}>Preço de Venda Unitário (R$)</Text>
           <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#a0a0a0" value={venda} onChangeText={setVenda} />
         </View>
         
-        {/* Tarifas de Anúncio e Custo de Frete na mesma linha */}
         <View style={styles.row}>
           <View style={[styles.inputGroup, { flex: 1, marginBottom: 0 }]}>
             <Text style={styles.inputLabel}>Tarifa Anúncio (R$)</Text>
@@ -182,13 +212,11 @@ export default function CadastroScreen({ navigation, route }) {
           </View>
         </View>
 
-        {/* Custos Extras / Reparo */}
         <View style={[styles.inputGroup, { marginTop: 15 }]}>
           <Text style={styles.inputLabel}>Custos Extras / Reparo (R$)</Text>
           <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#a0a0a0" value={custoReparo} onChangeText={setCustoReparo} />
         </View>
 
-        {/* Grupo de Ações (Salvar e Excluir) */}
         <View style={styles.buttonGroup}>
           <TouchableOpacity style={styles.btnSalvar} onPress={salvar}>
             <Text style={styles.btnText}>{produtoParaEditar ? 'Salvar Alterações' : 'Cadastrar Produto'}</Text>
@@ -209,29 +237,18 @@ export default function CadastroScreen({ navigation, route }) {
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#fff' },
   scrollContainer: { padding: 20, paddingBottom: 60 },
-  
-  // Foto Componentes
   imagePicker: { height: 160, backgroundColor: '#f8f9fa', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginBottom: 25, overflow: 'hidden', borderWidth: 1, borderColor: '#ccc', borderStyle: 'dashed' },
   imagePickerText: { color: '#666', fontWeight: '500' },
   imgPreview: { width: '100%', height: '100%' },
-  
-  // Estrutura do Novo Input (Label acima do campo)
   inputGroup: { marginBottom: 18 },
   inputLabel: { fontSize: 14, fontWeight: '600', color: '#333', marginBottom: 6 },
   inputField: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#ccc', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15, color: '#111' },
-  
-  // Modificadores de Alinhamento
   row: { flexDirection: 'row', alignItems: 'flex-end', marginBottom: 18 },
   checkboxContainer: { flexDirection: 'row', alignItems: 'center', marginLeft: 20, height: 44, justifyContent: 'center' },
   checkboxText: { marginLeft: 8, fontWeight: '500', color: '#333' },
-  
-  // Dropdown Picker
   pickerContainer: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, backgroundColor: '#fff', overflow: 'hidden' },
-  
-  // Títulos de Seção
+  btnGerenciarText: { color: '#0056b3', fontSize: 12, fontWeight: 'bold' },
   sectionTitle: { fontSize: 16, fontWeight: 'bold', marginTop: 15, marginBottom: 15, color: '#2e6330', borderBottomWidth: 1, borderColor: '#e2f0d9', paddingBottom: 5 },
-  
-  // Estilo dos Botões Finais
   buttonGroup: { marginTop: 25 },
   btnSalvar: { backgroundColor: '#2e6330', padding: 15, borderRadius: 8, alignItems: 'center', marginBottom: 12, elevation: 1 },
   btnExcluir: { backgroundColor: '#fff', padding: 15, borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: '#dc3545' },

@@ -3,7 +3,31 @@ import * as SQLite from 'expo-sqlite';
 export const database = SQLite.openDatabaseSync('giroApp.db');
 
 export const initDatabase = () => {
-  // Criação base
+  // 1. Tabela de Contas de Recebimento (NOVA)
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS contas_recebimento (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome TEXT NOT NULL UNIQUE
+    );
+  `);
+
+  // Insere a sua conta padrão do print se a tabela estiver limpa
+  const qtdContas = database.getAllSync('SELECT COUNT(*) as total FROM contas_recebimento')[0].total;
+  if (qtdContas === 0) {
+    database.runSync("INSERT INTO contas_recebimento (nome) VALUES ('Mercado Pago — Henrique Venâncio dos Santos')");
+    database.runSync("INSERT INTO contas_recebimento (nome) VALUES ('Caixa Econômica — Poupança')");
+    database.runSync("INSERT INTO contas_recebimento (nome) VALUES ('Dinheiro / Caixa Físico')");
+  }
+
+  // 2. Garante a tabela de Fornecedores
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS fornecedores (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome TEXT NOT NULL UNIQUE
+    );
+  `);
+
+  // 3. Garante a tabela de Produtos
   database.execSync(`
     CREATE TABLE IF NOT EXISTS produtos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -22,17 +46,18 @@ export const initDatabase = () => {
     );
   `);
 
-  // Migração manual simples: Tenta adicionar colunas novas se o usuário já tiver o banco antigo
-  const colunas = [
-    "ALTER TABLE produtos ADD COLUMN imagem TEXT",
-    "ALTER TABLE produtos ADD COLUMN local_venda TEXT",
-    "ALTER TABLE produtos ADD COLUMN custo_anuncio REAL DEFAULT 0",
-    "ALTER TABLE produtos ADD COLUMN custo_frete REAL DEFAULT 0",
-    "ALTER TABLE produtos ADD COLUMN custo_reparo REAL DEFAULT 0",
-    "ALTER TABLE produtos ADD COLUMN a_caminho INTEGER DEFAULT 0"
-  ];
-
-  colunas.forEach(sql => {
-    try { database.execSync(sql); } catch (e) { /* Coluna já existe */ }
-  });
+  // 4. Garante a tabela de Vendas
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS vendas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id_produto INTEGER NOT NULL,
+      plataforma TEXT NOT NULL,
+      status_pagamento TEXT NOT NULL,
+      conta_recebimento TEXT NOT NULL,
+      termo_garantia TEXT,
+      data_venda TEXT NOT NULL,
+      valor_venda_real REAL NOT NULL,
+      FOREIGN KEY (id_produto) REFERENCES produtos (id)
+    );
+  `);
 };
