@@ -1,208 +1,225 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, Alert, ActivityIndicator, SafeAreaView } from 'react-native';
 import { Picker } from '@react-native-picker/picker';
-import * as Print from 'expo-print';
-import * as Sharing from 'expo-sharing';
-import { database } from '../services/database';
-import { formatarMoeda } from '../utils/utils';
+import Checkbox from 'expo-checkbox';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import { supabase } from '../services/supabaseConfig';
 
-export default function VendaFormScreen({ navigation, route }) {
-  const vendaParaEditar = route.params?.venda;
-  const produtoSelecionado = route.params?.produto; // Caso venha direto da tela de estoque
-  const isFocused = useIsFocused();
+export default function VendaFormScreen() {
+  const navigation = useNavigation();
+  const route = useRoute();
+  const produtoOriginal = route.params?.produto;
 
-  // Estados dos inputs do formulário de venda
+  const obterDataHoje = () => {
+    const hoje = new Date();
+    const dia = String(hoje.getDate()).padStart(2, '0');
+    const mes = String(hoje.getMonth() + 1).padStart(2, '0');
+    const ano = hoje.getFullYear();
+    return `${dia}/${mes}/${ano}`;
+  };
+
   const [plataforma, setPlataforma] = useState('Mercado Livre');
-  const [statusPagamento, setStatusPagamento] = useState('Pagamento Pendente');
   const [contaRecebimento, setContaRecebimento] = useState('');
+  const [valorVendaReal, setValorVendaReal] = useState(produtoOriginal ? produtoOriginal.valor_venda.toString() : '');
   const [termoGarantia, setTermoGarantia] = useState('');
-  const [valorVendaReal, setValorVendaReal] = useState('');
-  const [dataVenda, setDataVenda] = useState('');
+  
+  const [recebido, setRecebido] = useState(true);
+  const [dataVenda, setDataVenda] = useState(obterDataHoje());
+  const [dataRecebimento, setDataRecebimento] = useState(obterDataHoje());
 
-  // Lista dinâmica de contas de recebimento carregada do banco
-  const [listaContas, setListaContas] = useState([]);
+  const [contas, setContas] = useState([]);
+  const [salvando, setSalvando] = useState(false);
 
-  // Função que busca as contas ativas do banco de dados
-  const carregarContasDeRecebimento = () => {
+  useEffect(() => {
+    buscarContasDoUsuario();
+  }, []);
+
+  useEffect(() => {
+    if (!recebido) {
+      setDataRecebimento('');
+    } else {
+      setDataRecebimento(obterDataHoje());
+    }
+  }, [recebido]);
+
+  const buscarContasDoUsuario = async () => {
     try {
-      const contasDoBanco = database.getAllSync('SELECT nome FROM contas_recebimento ORDER BY nome ASC');
-      setListaContas(contasDoBanco);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { data, error } = await supabase
+        .from('contas_recebimento')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('nome', { ascending: true });
       
-      // Define a primeira conta como padrão se for uma nova venda
-      if (!vendaParaEditar && contasDoBanco.length > 0 && !contaRecebimento) {
-        setContaRecebimento(contasDoBanco[0].nome);
+      if (error) throw error;
+
+      if (data && data.length > 0) {
+        setContas(data);
+        setContaRecebimento(data[0].nome);
       }
-    } catch (error) {
-      console.error("Erro ao carregar contas no formulário:", error);
+    } catch (err) {
+      console.error("Erro ao buscar contas:", err.message);
     }
   };
 
-  useEffect(() => {
-    if (isFocused) carregarContasDeRecebimento();
-  }, [isFocused]);
+  // TRATAMENTO DA VÍRGULA COMPATÍVEL COM CASAS DECIMAIS BRASILEIRAS
+  const converterParaFloatSeguro = (texto) => {
+    if (!texto) return 0;
+    return parseFloat(texto.toString().replace(',', '.')) || 0;
+  };
 
-  // Carrega os dados se for o modo de Edição de Venda
-  useEffect(() => {
-    if (vendaParaEditar) {
-      setPlataforma(vendaParaEditar.plataforma || 'Mercado Livre');
-      setStatusPagamento(vendaParaEditar.status_pagamento || 'Pagamento Pendente');
-      setContaRecebimento(vendaParaEditar.conta_recebimento || '');
-      setTermoGarantia(vendaParaEditar.termo_garantia || '');
-      setValorVendaReal(vendaParaEditar.valor_venda_real?.toString() || '');
-      setDataVenda(vendaParaEditar.data_venda || '');
-    } else if (produtoSelecionado) {
-      // Se estiver criando a partir de um produto pré-selecionado, puxa o valor sugerido dele
-      setValorVendaReal(produtoSelecionado.valor_venda?.toString() || '');
-      
-      const hoje = new Date();
-      const dataFormatada = `${String(hoje.getDate()).padStart(2, '0')}/${String(hoje.getMonth() + 1).padStart(2, '0')}/${hoje.getFullYear()}`;
-      setDataVenda(dataFormatada);
-    }
-  }, [vendaParaEditar, produtoSelecionado]);
-
-  const salvarVenda = () => {
-    if (!valorVendaReal || !dataVenda || !contaRecebimento) {
-      Alert.alert("Campos obrigatórios", "Por favor, defina o Valor da Venda, a Data e a Conta de Recebimento.");
+  const executarVenda = async () => {
+    if (!valorVendaReal || !contaRecebimento || !dataVenda) {
+      Alert.alert('Atenção', 'Por favor, informe o Valor Real, a Conta de Destino e a Data da Venda.');
       return;
     }
 
-    const idProduto = vendaParaEditar ? vendaParaEditar.id_produto : produtoSelecionado?.id;
-
-    if (!idProduto) {
-      Alert.alert("Erro", "Produto de origem não identificado.");
+    if (recebido && !dataRecebimento) {
+      Alert.alert('Atenção', 'Insira a Data de Recebimento ou desmarque se o pagamento for pendente.');
       return;
     }
-
-    const params = [
-      idProduto,
-      plataforma,
-      statusPagamento,
-      contaRecebimento,
-      termoGarantia,
-      dataVenda,
-      parseFloat(valorVendaReal) || 0
-    ];
 
     try {
-      if (vendaParaEditar) {
-        database.runSync(
-          `UPDATE vendas SET id_produto=?, plataforma=?, status_pagamento=?, 
-           conta_recebimento=?, termo_garantia=?, data_venda=?, valor_venda_real=? 
-           WHERE id = ?`,
-          [...params, vendaParaEditar.id]
-        );
-      } else {
-        database.runSync(
-          `INSERT INTO vendas (id_produto, plataforma, status_pagamento, conta_recebimento, termo_garantia, data_venda, valor_venda_real) 
-           VALUES (?,?,?,?,?,?,?)`,
-          params
-        );
-        
-        // Se for uma nova venda por este formulário completo, dá baixa de 1 unidade no estoque do produto
-        if (produtoSelecionado) {
-          const novaQtd = Math.max(0, (produtoSelecionado.quantidade || 1) - 1);
-          database.runSync('UPDATE produtos SET quantidade = ? WHERE id = ?', [novaQtd, produtoSelecionado.id]);
-        }
+      setSalvando(true);
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) {
+        Alert.alert("Erro de Sessão", "Usuário não identificado.");
+        return;
       }
 
-      Alert.alert("Sucesso", "Dados da venda atualizados com sucesso!", [
-        { text: "OK", onPress: () => navigation.goBack() }
-      ]);
-    } catch (error) {
-      console.error(error);
-      Alert.alert("Erro", "Falha ao gravar os dados da venda no banco.");
+      // CORREÇÃO CRÍTICA: Convertendo valores limpando a vírgula para manter as casas decimais
+      const valorVendaNum = converterParaFloatSeguro(valorVendaReal);
+      const valorInvestidoNum = parseFloat(produtoOriginal?.valor_investido) || 0;
+      const custoAnuncioNum = parseFloat(produtoOriginal?.custo_anuncio) || 0;
+      const custoFreteNum = parseFloat(produtoOriginal?.custo_frete) || 0;
+      const custoReparoNum = parseFloat(produtoOriginal?.custo_reparo) || 0;
+
+      const dadosVenda = {
+        user_id: user.id,
+        id_produto: produtoOriginal?.id || null,
+        nome_produto: produtoOriginal?.nome || 'Venda Direta',
+        plataforma,
+        status_pagamento: recebido ? 'Concluído' : 'Pendente',
+        conta_recebimento: contaRecebimento,
+        termo_garantia: termoGarantia,
+        valor_venda_real: valorVendaNum,
+        valor_investido: valorInvestidoNum,
+        custo_anuncio: custoAnuncioNum,
+        custo_frete: custoFreteNum,
+        custo_reparo: custoReparoNum,
+        recebido: recebido,
+        data_venda: dataVenda,
+        data_recebimento: recebido ? dataRecebimento : 'Pendente'
+      };
+
+      const { error: errorVenda } = await supabase.from('vendas').insert([dadosVenda]);
+      if (errorVenda) throw new Error(errorVenda.message);
+
+      if (produtoOriginal && produtoOriginal.id) {
+        const quantidadeAtual = parseInt(produtoOriginal.quantidade, 10) || 0;
+        const novaQuantidade = quantidadeAtual > 0 ? quantidadeAtual - 1 : 0;
+
+        const { error: updateError } = await supabase
+          .from('produtos')
+          .update({ 
+            quantidade: novaQuantidade,
+            status_envio: novaQuantidade === 0 ? "Esgotado" : (produtoOriginal.status_envio || "Em Estoque")
+          })
+          .eq('id', produtoOriginal.id);
+
+        if (updateError) throw new Error(updateError.message);
+      }
+
+      Alert.alert('Sucesso', 'Venda registrada com centavos corrigidos!');
+      navigation.navigate('Home', { screen: 'VendasTab' });
+
+    } catch (e) {
+      Alert.alert('Erro de Execução', e.message);
+    } finally {
+      setSalvando(false);
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+    <SafeAreaView style={styles.safe}>
+      <ScrollView style={styles.container} showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
         
-        <Text style={styles.infoTop}>
-          Produto: {vendaParaEditar ? vendaParaEditar.nome_produto : produtoSelecionado?.nome}
-        </Text>
-
-        {/* Valor de Venda Realizado */}
+        <Text style={styles.headerTitle}>Registrar Saída de Estoque</Text>
+        <Text style={styles.produtoDestaque}>📦 {produtoOriginal?.nome || 'Item Avulso (Venda Direta)'}</Text>
+        
         <View style={styles.inputGroup}>
-          <Text style={styles.label}>Valor Real de Venda (R$)</Text>
-          <TextInput 
-            style={styles.inputField} 
-            keyboardType="numeric" 
-            placeholder="0.00" 
-            value={valorVendaReal} 
-            onChangeText={setValorVendaReal} 
-          />
-        </View>
-
-        {/* Data do Evento */}
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Data da Venda (DD/MM/AAAA)</Text>
-          <TextInput 
-            style={styles.inputField} 
-            placeholder="Ex: 25/05/2026" 
-            value={dataVenda} 
-            onChangeText={setDataVenda} 
-          />
-        </View>
-
-        {/* Plataforma Utilizada */}
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Plataforma / Canal</Text>
-          <View style={styles.pickerBorder}>
-            <Picker selectedValue={plataforma} onValueChange={(item) => setPlataforma(item)}>
-              <Picker.Item label="Mercado Livre" value="Mercado Livre" />
-              <Picker.Item label="Shopee" value="Shopee" />
-              <Picker.Item label="Instagram / Direto" value="Instagram / Direto" />
-              <Picker.Item label="Loja Física" value="Loja Física" />
+          <Text style={styles.label}>Canal de Venda / Plataforma</Text>
+          <View style={styles.pickerWrapper}>
+            <Picker 
+              selectedValue={plataforma} 
+              onValueChange={(val) => setPlataforma(val)}
+              mode="dropdown"
+              dropdownIconColor="#1f2937"
+              style={styles.pickerNativo}
+            >
+              <Picker.Item label="Mercado Livre" value="Mercado Livre" color="#1f2937" style={{ backgroundColor: '#fff' }} />
+              <Picker.Item label="Shopee" value="Shopee" color="#1f2937" style={{ backgroundColor: '#fff' }} />
+              <Picker.Item label="Particular / Presencial" value="Particular" color="#1f2937" style={{ backgroundColor: '#fff' }} />
             </Picker>
           </View>
         </View>
 
-        {/* Situação Financeira */}
-        <View style={styles.inputGroup}>
-          <Text style={styles.label}>Situação do Pagamento</Text>
-          <View style={styles.pickerBorder}>
-            <Picker selectedValue={statusPagamento} onValueChange={(item) => setStatusPagamento(item)}>
-              <Picker.Item label="🕒 Pagamento Pendente" value="Pagamento Pendente" />
-              <Picker.Item label="✓ Recebido / Pago" value="Recebido" />
-            </Picker>
+        <View style={styles.row}>
+          <View style={[styles.inputGroup, { flex: 1 }]}>
+            <Text style={styles.label}>Valor Venda (R$)</Text>
+            <TextInput style={styles.input} keyboardType="numeric" value={valorVendaReal} onChangeText={setValorVendaReal} placeholder="0.00" placeholderTextColor="#888888" />
+          </View>
+
+          <View style={[styles.inputGroup, { flex: 1 }]}>
+            <Text style={styles.label}>Data da Venda</Text>
+            <TextInput style={styles.input} value={dataVenda} onChangeText={setDataVenda} placeholder="DD/MM/AAAA" placeholderTextColor="#888888" maxLength={10} keyboardType="numeric" />
           </View>
         </View>
 
-        {/* SELETOR ALTERADO: Contas Financeiras Dinâmicas */}
         <View style={styles.inputGroup}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
-            <Text style={[styles.label, { marginBottom: 0 }]}>Conta de Recebimento</Text>
-            <TouchableOpacity onPress={() => navigation.navigate('Contas')}>
-              <Text style={styles.btnConfigText}>+ Ajustar Contas</Text>
-            </TouchableOpacity>
-          </View>
-          <View style={styles.pickerBorder}>
-            <Picker selectedValue={contaRecebimento} onValueChange={(item) => setContaRecebimento(item)}>
-              {listaContas.map((cta, idx) => (
-                <Picker.Item key={idx} label={cta.nome} value={cta.nome} />
+          <Text style={styles.label}>Destino Financeiro (Conta)</Text>
+          <View style={styles.pickerWrapper}>
+            <Picker 
+              selectedValue={contaRecebimento} 
+              onValueChange={(val) => setContaRecebimento(val)}
+              mode="dropdown"
+              dropdownIconColor="#1f2937"
+              style={styles.pickerNativo}
+            >
+              {contas.map(c => (
+                <Picker.Item key={c.id} label={c.nome} value={c.nome} color="#1f2937" style={{ backgroundColor: '#fff' }} />
               ))}
+              {contas.length === 0 && (
+                <Picker.Item label="Nenhum canal financeiro ativo" value="" color="#1f2937" style={{ backgroundColor: '#fff' }} />
+              )}
             </Picker>
           </View>
         </View>
 
-        {/* Observações / Termos de Garantia */}
+        <TouchableOpacity style={[styles.checkboxCard, recebido && styles.checkboxCardAtivo]} onPress={() => setRecebido(!recebido)} activeOpacity={0.8}>
+          <Checkbox value={recebido} onValueChange={setRecebido} color={recebido ? '#2e6330' : undefined} style={styles.checkboxReal} />
+          <View style={styles.checkboxTextoAgrupado}>
+            <Text style={[styles.checkboxTitle, recebido && { color: '#2e6330' }]}>Dinheiro Já Recebido</Text>
+            <Text style={styles.checkboxSub}>Sinalize se o saldo já caiu e está líquido na conta</Text>
+          </View>
+        </TouchableOpacity>
+
+        {recebido && (
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>Data de Entrada do Dinheiro na Conta</Text>
+            <TextInput style={[styles.input, styles.inputFocoVerde]} value={dataRecebimento} onChangeText={setDataRecebimento} placeholder="DD/MM/AAAA" placeholderTextColor="#888888" maxLength={10} keyboardType="numeric" />
+          </View>
+        )}
+
         <View style={styles.inputGroup}>
-          <Text style={styles.label}>Observações / Termos de Garantia</Text>
-          <TextInput 
-            style={[styles.inputField, styles.textArea]} 
-            multiline 
-            numberOfLines={4} 
-            placeholder="Ex: Aparelho vendido com 3 meses de garantia de tela. Acompanha cabo original." 
-            value={termoGarantia} 
-            onChangeText={setTermoGarantia} 
-          />
+          <Text style={styles.label}>Termo de Garantia / Observações</Text>
+          <TextInput style={[styles.input, { height: 70 }]} multiline numberOfLines={3} value={termoGarantia} onChangeText={setTermoGarantia} placeholder="Ex: Garantia de 90 dias direto com o vendedor." placeholderTextColor="#888888" />
         </View>
 
-        {/* Ação de confirmação */}
-        <TouchableOpacity style={styles.btnSalvar} onPress={salvarVenda}>
-          <Text style={styles.btnSalvarText}>Confirmar e Gravar Venda</Text>
+        <TouchableOpacity style={styles.btnSalvar} onPress={executarVenda} disabled={salvando}>
+          {salvando ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Concluir Lançamento</Text>}
         </TouchableOpacity>
 
       </ScrollView>
@@ -211,15 +228,24 @@ export default function VendaFormScreen({ navigation, route }) {
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#fff' },
-  container: { padding: 20, paddingBottom: 40 },
-  infoTop: { fontSize: 15, fontWeight: 'bold', color: '#2e6330', backgroundColor: '#e2f0d9', padding: 12, borderRadius: 8, marginBottom: 20 },
-  inputGroup: { marginBottom: 18 },
-  label: { fontSize: 13, fontWeight: '600', color: '#333', marginBottom: 6 },
-  inputField: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15, color: '#111', backgroundColor: '#fff' },
-  pickerBorder: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, backgroundColor: '#fff', overflow: 'hidden' },
-  btnConfigText: { color: '#0056b3', fontSize: 12, fontWeight: 'bold' },
-  textArea: { height: 90, textAlignVertical: 'top' },
-  btnSalvar: { backgroundColor: '#2e6330', padding: 15, borderRadius: 8, alignItems: 'center', marginTop: 10, elevation: 1 },
-  btnSalvarText: { color: '#fff', fontWeight: 'bold', fontSize: 16 }
+  safe: { flex: 1, backgroundColor: '#f4f5f7' },
+  container: { flex: 1 },
+  scrollContent: { padding: 20, paddingBottom: 50 },
+  headerTitle: { fontSize: 22, fontWeight: 'bold', color: '#111827', letterSpacing: -0.5 },
+  produtoDestaque: { fontSize: 15, fontWeight: '600', color: '#2e6330', backgroundColor: '#e2f0d9', padding: 12, borderRadius: 8, marginTop: 8, marginBottom: 20 },
+  inputGroup: { marginBottom: 16 },
+  label: { fontSize: 13, fontWeight: '700', color: '#4b5563', marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.3 },
+  input: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#d1d5db', borderRadius: 8, padding: 12, fontSize: 16, color: '#1f2937' },
+  inputFocoVerde: { borderColor: '#2e6330', backgroundColor: '#f9fbf9' },
+  row: { flexDirection: 'row', gap: 12 },
+  pickerWrapper: { backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#d1d5db', borderRadius: 8, overflow: 'hidden', justifyContent: 'center', height: 50 },
+  pickerNativo: { width: '100%', color: '#1f2937', backgroundColor: '#ffffff' },
+  checkboxCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', padding: 16, borderRadius: 10, borderWidth: 1, borderColor: '#d1d5db', marginVertical: 10 },
+  checkboxCardAtivo: { borderColor: '#2e6330', backgroundColor: '#f4faf4' },
+  checkboxReal: { width: 20, height: 20 },
+  checkboxTextoAgrupado: { marginLeft: 12, flex: 1 },
+  checkboxTitle: { fontSize: 15, fontWeight: 'bold', color: '#374151' },
+  checkboxSub: { fontSize: 12, color: '#6b7280', marginTop: 2 },
+  btnSalvar: { backgroundColor: '#2e6330', padding: 16, borderRadius: 10, alignItems: 'center', marginTop: 20, height: 54, justifyContent: 'center', elevation: 2 },
+  btnText: { color: '#fff', fontWeight: 'bold', fontSize: 16 }
 });

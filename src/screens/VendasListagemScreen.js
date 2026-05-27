@@ -1,253 +1,252 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, FlatList, TouchableOpacity, Image, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { StyleSheet, Text, View, FlatList, ActivityIndicator, SafeAreaView, TouchableOpacity, Alert } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
+import { supabase } from '../services/supabaseConfig';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import { database } from '../services/database';
-import { formatarMoeda } from '../utils/utils';
 
-export default function VendasListagemScreen({ navigation }) {
-  const [vendas, setVendas] = useState([]);
+export default function VendasListagemScreen() {
   const isFocused = useIsFocused();
+  const [vendas, setVendas] = useState([]);
+  const [carregando, setCarregando] = useState(true);
 
-  const carregarVendas = () => {
+  useEffect(() => {
+    if (isFocused) buscarHistoricoVendas();
+  }, [isFocused]);
+
+  const buscarHistoricoVendas = async () => {
     try {
-      // Busca as vendas trazendo os dados necessários do produto para o PDF e cálculo
-      const result = database.getAllSync(`
-        SELECT v.*, p.nome as nome_produto, p.imagem, p.valor_investido, p.custo_anuncio, p.custo_frete, p.custo_reparo, p.quantidade as qtd_atual
-        FROM vendas v 
-        JOIN produtos p ON v.id_produto = p.id
-        ORDER BY v.id DESC
-      `);
-      setVendas(result);
-    } catch (error) {
-      console.error("Erro ao carregar vendas:", error);
+      setCarregando(true);
+      const { data: { user } } = await supabase.auth.getUser();
+      const { data } = await supabase.from('vendas').select('*').eq('user_id', user.id).order('created_at', { ascending: false });
+      setVendas(data || []);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setCarregando(false);
     }
   };
 
-  useEffect(() => { if (isFocused) carregarVendas(); }, [isFocused]);
-
-  // 1. ALTERAR STATUS PARA RECEBIDO DIRETO NO CARD
-  const confirmarRecebimento = (idVenda) => {
+  const confirmarRecebimentoDireto = async (vendaId) => {
     try {
-      database.runSync(
-        "UPDATE vendas SET status_pagamento = 'Recebido' WHERE id = ?",
-        [idVenda]
-      );
-      carregarVendas();
-    } catch (error) {
-      Alert.alert("Erro", "Não foi possível alterar o status.");
+      const hoje = new Date();
+      const dia = String(hoje.getDate()).padStart(2, '0');
+      const mes = String(hoje.getMonth() + 1).padStart(2, '0');
+      const ano = hoje.getFullYear();
+      const dataHojeFormatada = `${dia}/${mes}/${ano}`;
+
+      const { error } = await supabase
+        .from('vendas')
+        .update({ 
+          recebido: true, 
+          status_pagamento: 'Concluído',
+          data_recebimento: dataHojeFormatada 
+        })
+        .eq('id', vendaId);
+
+      if (error) throw error;
+
+      Alert.alert('Sucesso', 'Venda conciliada e saldo adicionado à conta!');
+      buscarHistoricoVendas();
+    } catch (e) {
+      Alert.alert('Erro ao atualizar', e.message);
     }
   };
 
-  // 2. EXCLUIR VENDA COM OPÇÃO DE REESTORNO DE ESTOQUE
-  const excluirVenda = (venda) => {
-    Alert.alert(
-      "Excluir Venda",
-      `Deseja remover a venda do produto "${venda.nome_produto}"?`,
-      [
-        { text: "Cancelar", style: "cancel" },
-        {
-          text: "Sim, e devolver ao estoque (+1 UN)",
-          onPress: () => {
-            try {
-              const novaQtd = (venda.qtd_atual || 0) + 1;
-              database.runSync("UPDATE produtos SET quantidade = ? WHERE id = ?", [novaQtd, venda.id_produto]);
-              database.runSync("DELETE FROM vendas WHERE id = ?", [venda.id]);
-              carregarVendas();
-            } catch (e) {
-              Alert.alert("Erro", "Erro ao estornar estoque.");
-            }
-          }
-        },
-        {
-          text: "Apenas Excluir",
-          style: "destructive",
-          onPress: () => {
-            try {
-              database.runSync("DELETE FROM vendas WHERE id = ?", [venda.id]);
-              carregarVendas();
-            } catch (e) {
-              Alert.alert("Erro", "Erro ao deletar venda.");
-            }
-          }
-        }
-      ]
-    );
-  };
-
-  // 3. GERAR COMPROVANTE PDF DIRETO DO CARD
-  const gerarComprovantePDF = async (item) => {
+  // =========================================================
+  // NOVA FUNÇÃO: GERAR E COMPARTILHAR COMPROVANTE PDF
+  // =========================================================
+  const gerarComprovantePDF = async (venda) => {
+    // Layout em HTML do Recibo (Estilo Minimalista e Profissional)
     const htmlContent = `
       <html>
         <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
           <style>
-            body { font-family: 'Helvetica', sans-serif; padding: 30px; color: #333; }
-            .header { text-align: center; border-bottom: 2px solid #2e6330; padding-bottom: 15px; }
-            .title { color: #2e6330; font-size: 24px; margin: 0; font-weight: bold; }
-            .infos { margin-top: 30px; line-height: 1.8; font-size: 14px; }
-            .box { background: #f4f5f7; padding: 15px; border-radius: 8px; margin-top: 15px; border-left: 4px solid #2e6330; }
-            .footer { margin-top: 50px; text-align: center; font-size: 12px; color: #777; border-top: 1px solid #ddd; padding-top: 15px; }
+            body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #333; padding: 30px; }
+            .header { text-align: center; border-bottom: 2px solid #2e6330; padding-bottom: 15px; margin-bottom: 25px; }
+            .logo { font-size: 26px; font-weight: bold; color: #2e6330; }
+            .subtitle { font-size: 12px; color: #666; margin-top: 5px; text-transform: uppercase; letter-spacing: 1px; }
+            .title-recibo { font-size: 18px; font-weight: bold; margin-top: 15px; color: #111; }
+            .box-valores { background-color: #f4faf4; border: 1px solid #e2f0d9; padding: 15px; borderRadius: 8px; margin-top: 20px; }
+            .row { display: flex; justify-content: space-between; margin-bottom: 10px; font-size: 14px; }
+            .label { font-weight: 600; color: #555; }
+            .value { color: #111; }
+            .total { font-size: 18px; font-weight: bold; color: #2e6330; border-top: 1px dashed #ccc; padding-top: 10px; margin-top: 10px; }
+            .footer { text-align: center; margin-top: 5px; font-size: 11px; color: #999; border-top: 1px solid #eee; padding-top: 15px; }
           </style>
         </head>
         <body>
           <div class="header">
-            <h1 class="title">GiroPro — COMPROVANTE DE VENDA</h1>
-            <p>Data da Venda: ${item.data_venda}</p>
+            <div class="logo">📦 GiroPro</div>
+            <div class="subtitle">Comprovante de Venda Oficial</div>
+            <div class="title-recibo">RECIBO DE PAGAMENTO</div>
           </div>
-          <div class="infos">
-            <p><strong>Produto Comercializado:</strong> ${item.nome_produto}</p>
-            <p><strong>Plataforma de Destino:</strong> ${item.plataforma}</p>
-            <p><strong>Meio de Recebimento:</strong> ${item.conta_recebimento}</p>
-            <p><strong>Situação do Pagamento:</strong> ${item.status_pagamento === 'Pagamento Pendente' ? 'PENDENTE' : 'QUITADO / RECEBIDO'}</p>
-            
-            <div class="box">
-              <h3 style="margin:0; color:#2e6330;">VALOR TOTAL DO ITEM: ${formatarMoeda(parseFloat(item.valor_venda_real))}</h3>
-            </div>
+          
+          <div class="row">
+            <span class="label">Produto/Item:</span>
+            <span class="value" style="font-weight: bold;">${venda.nome_produto}</span>
+          </div>
+          <div class="row">
+            <span class="label">Data da Emissão:</span>
+            <span class="value">${venda.data_venda}</span>
+          </div>
+          <div class="row">
+            <span class="label">Canal de Origem:</span>
+            <span class="value">${venda.plataforma}</span>
+          </div>
+          <div class="row">
+            <span class="label">Meio de Recebimento:</span>
+            <span class="value">${venda.conta_recebimento}</span>
+          </div>
+          <div class="row">
+            <span class="label">Situação do Pagamento:</span>
+            <span class="value" style="color: ${venda.recebido ? '#137333' : '#b06000'}; font-weight: bold;">
+              ${venda.recebido ? 'CONCLUÍDO / PAGO' : 'AGUARDANDO LIQUIDAÇÃO'}
+            </span>
+          </div>
 
-            ${item.termo_garantia ? `
-              <div style="margin-top: 25px; background: #fff8eb; padding: 10px; border: 1px solid #ffe8c3; border-radius: 6px;">
-                <strong>Observações / Termos de Garantia:</strong>
-                <p style="font-style: italic; color: #555; margin-top: 5px;">${item.termo_garantia}</p>
-              </div>
-            ` : ''}
+          <div class="box-valores">
+            <div class="row total">
+              <span>Valor Total</span>
+              <span>R$ ${parseFloat(venda.valor_venda_real).toFixed(2)}</span>
+            </div>
           </div>
+
+          ${venda.termoGarantia ? `
+            <div style="margin-top: 25px; font-size: 13px; color: #555; background: #fff; border: 1px solid #ddd; padding: 10px; border-radius: 6px;">
+              <strong>Observações/Garantia:</strong><br/>${venda.termo_garantia}
+            </div>
+          ` : ''}
+
           <div class="footer">
-            <p>Obrigado pela preferência! — Documento gerado eletronicamente via giroApp</p>
+            Obrigado pela preferência! Documento gerado automaticamente pelo sistema de gestão GiroPro.
           </div>
         </body>
       </html>
     `;
 
     try {
+      // 1. Gera o arquivo PDF temporário no celular
       const { uri } = await Print.printToFileAsync({ html: htmlContent });
-      await Sharing.shareAsync(uri, { MIMEType: 'application/pdf', dialogTitle: 'Compartilhar Comprovante' });
+      
+      // 2. Abre a planilha nativa para enviar via WhatsApp, E-mail ou salvar
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(uri, {
+          mimeType: 'application/pdf',
+          dialogTitle: `Comprovante_${venda.nome_produto.replace(/\s+/g, '_')}`,
+          UTI: 'com.adobe.pdf'
+        });
+      } else {
+        Alert.alert('Erro', 'O compartilhamento não está disponível no seu dispositivo.');
+      }
     } catch (error) {
-      Alert.alert("Erro", "Não foi possível gerar ou exportar o arquivo PDF.");
+      Alert.alert('Erro ao gerar recibo', error.message);
     }
   };
 
-  const renderCardVenda = ({ item }) => {
-    const custosExtras = (item.custo_anuncio || 0) + (item.custo_frete || 0) + (item.custo_reparo || 0);
-    const custoTotal = item.valor_investido + custosExtras;
-    const lucroRealizado = item.valor_venda_real - custoTotal;
-    const isPendente = item.status_pagamento === 'Pagamento Pendente';
-
+  if (carregando) {
     return (
-      <View style={styles.card}>
-        {/* Cabeçalho e Conteúdo Informativo */}
-        <View style={styles.cardBody}>
-          <View style={styles.cardHeader}>
-            {item.imagem ? (
-              <Image source={{ uri: item.imagem }} style={styles.productImg} />
-            ) : (
-              <View style={[styles.productImg, { backgroundColor: '#f0f0f0', justifyContent: 'center', alignItems: 'center' }]}>
-                <Text style={{ fontSize: 9, color: '#777', fontWeight: 'bold' }}>S/ FOTO</Text>
-              </View>
-            )}
-
-            <View style={{ flex: 1, marginLeft: 12 }}>
-              <Text style={styles.productName}>{item.nome_produto}</Text>
-              <Text style={styles.badgePlataforma}>{item.plataforma}</Text>
-              <Text style={styles.txtConta}>{item.conta_recebimento}</Text>
-            </View>
-
-            <View style={[styles.statusBadge, isPendente ? styles.badgePendente : styles.badgeRecebido]}>
-              <Text style={[styles.statusText, isPendente ? styles.txtPendente : styles.txtRecebido]}>
-                {isPendente ? '🕒 PENDENTE' : '✓ RECEBIDO'}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.valoresRow}>
-            <View>
-              <Text style={styles.labelSub}>Custo Total</Text>
-              <Text style={styles.valSub}>{formatarMoeda(custoTotal)}</Text>
-            </View>
-            <View style={{ alignItems: 'flex-end' }}>
-              <Text style={styles.labelSub}>Valor Vendido</Text>
-              <Text style={styles.valSub}>{formatarMoeda(item.valor_venda_real)}</Text>
-            </View>
-          </View>
-
-          <View style={styles.lucroContainer}>
-            <View>
-              <Text style={styles.labelLucro}>LUCRO REALIZADO</Text>
-              <Text style={styles.valLucro}>+ {formatarMoeda(lucroRealizado)}</Text>
-            </View>
-            <Text style={styles.txtData}>{item.data_venda}</Text>
-          </View>
-        </View>
-
-        {/* 🛠️ NOVA BARRA DE AÇÕES INFERIORES NO CARD */}
-        <View style={styles.cardActionsRow}>
-          {isPendente ? (
-            <TouchableOpacity style={[styles.actionBtn, styles.btnConfirmar]} onPress={() => confirmarRecebimento(item.id)}>
-              <Text style={styles.btnActionText}>✓ Recebi</Text>
-            </TouchableOpacity>
-          ) : (
-            <View style={[styles.actionBtn, { backgroundColor: '#fafafa', borderColor: '#eee' }]}>
-              <Text style={{ color: '#aaa', fontSize: 12, fontWeight: 'bold' }}>Pago</Text>
-            </View>
-          )}
-
-          <TouchableOpacity style={[styles.actionBtn, styles.btnRecibo]} onPress={() => gerarComprovantePDF(item)}>
-            <Text style={styles.btnActionTextPDF}>📄 Recibo</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity style={[styles.actionBtn, styles.btnDeletar]} onPress={() => excluirVenda(item)}>
-            <Text style={styles.btnActionTextDelete}>🗑️</Text>
-          </TouchableOpacity>
-        </View>
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color="#2e6330" />
       </View>
     );
-  };
+  }
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#f4f5f7' }}>
-      <FlatList
-        data={vendas}
-        keyExtractor={(item) => item.id.toString()}
-        renderItem={renderCardVenda}
-        contentContainerStyle={{ padding: 15, paddingBottom: 40 }}
-        showsVerticalScrollIndicator={false}
-      />
+    <SafeAreaView style={styles.safe}>
+      <View style={styles.container}>
+        <FlatList
+          data={vendas}
+          keyExtractor={(item) => item.id.toString()}
+          showsVerticalScrollIndicator={false}
+          ListEmptyComponent={<Text style={styles.empty}>Nenhuma saída registrada no histórico.</Text>}
+          renderItem={({ item }) => (
+            <View style={[styles.vendaCard, item.recebido ? styles.bordaPago : styles.bordaPendente]}>
+              
+              {/* Linha Superior */}
+              <View style={styles.cardRow}>
+                <Text style={styles.nomeProd} numberOfLines={1}>📦 {item.nome_produto}</Text>
+                <Text style={styles.tagData}>📅 {item.data_venda}</Text>
+              </View>
+              
+              <Text style={styles.detalhes}>Canal: {item.plataforma}  |  Destino: {item.conta_recebimento}</Text>
+              
+              <View style={styles.divisor} />
+              
+              {/* Linha Inferior com Botão de Ação do Comprovante */}
+              <View style={styles.cardRowFooter}>
+                <Text style={styles.precoReal}>R$ {parseFloat(item.valor_venda_real).toFixed(2)}</Text>
+                
+                <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                  {/* NOVO BOTÃO: Gerar Comprovante PDF */}
+                  <TouchableOpacity style={styles.btnComprovante} onPress={() => gerarComprovantePDF(item)} activeOpacity={0.7}>
+                    <Text style={styles.btnComprovanteTexto}>📄 Enviar Recibo</Text>
+                  </TouchableOpacity>
+
+                  <View style={[styles.statusBadge, item.recebido ? styles.badgePago : styles.badgePendente]}>
+                    <Text style={[styles.statusBadgeText, item.recebido ? { color: '#137333' } : { color: '#b06000' }]}>
+                      {item.recebido ? `✓ Pago` : '⏳ Pendente'}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              {!item.recebido && (
+                <TouchableOpacity 
+                  style={styles.btnConciliarRapido} 
+                  onPress={() => confirmarRecebimentoDireto(item.id)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.btnConciliarTexto}>💰 Confirmar Recebimento Dinheiro</Text>
+                </TouchableOpacity>
+              )}
+
+            </View>
+          )}
+        />
+      </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: '#fff', borderRadius: 12, marginBottom: 15, elevation: 2, overflow: 'hidden' },
-  cardBody: { padding: 15 },
-  cardHeader: { flexDirection: 'row', alignItems: 'flex-start' },
-  productImg: { width: 55, height: 55, borderRadius: 8 },
-  productName: { fontSize: 14, fontWeight: 'bold', color: '#111' },
-  badgePlataforma: { fontSize: 11, color: '#666', backgroundColor: '#f0f0f0', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, alignSelf: 'flex-start', marginTop: 4 },
-  txtConta: { fontSize: 11, color: '#0056b3', backgroundColor: '#e6f0fa', paddingHorizontal: 6, paddingVertical: 3, borderRadius: 6, marginTop: 5, alignSelf: 'flex-start' },
-  statusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 },
-  badgePendente: { backgroundColor: '#fdf5e6' },
-  badgeRecebido: { backgroundColor: '#eafaf1' },
-  statusText: { fontSize: 10, fontWeight: 'bold' },
-  txtPendente: { color: '#b27a23' },
-  txtRecebido: { color: '#2e7d32' },
-  valoresRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 15, borderBottomWidth: 1, borderColor: '#f0f0f0', paddingBottom: 10 },
-  labelSub: { fontSize: 11, color: '#888' },
-  valSub: { fontSize: 13, fontWeight: 'bold', color: '#333' },
-  lucroContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 },
-  labelLucro: { fontSize: 10, color: '#666', fontWeight: 'bold' },
-  valLucro: { fontSize: 15, fontWeight: 'bold', color: '#2e7d32', marginTop: 2 },
-  txtData: { fontSize: 12, color: '#777', fontWeight: '500' },
+  safe: { flex: 1, backgroundColor: '#f4f5f7' },
+  container: { flex: 1, paddingHorizontal: 15, paddingTop: 15 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#f4f5f7' },
+  empty: { textAlign: 'center', marginTop: 40, color: '#6b7280', fontSize: 15, fontWeight: '500' },
+  vendaCard: { backgroundColor: '#fff', padding: 16, borderRadius: 12, marginBottom: 12, elevation: 1, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.05, shadowRadius: 2, borderLeftWidth: 5 },
+  bordaPago: { borderLeftColor: '#2e6330' },
+  bordaPendente: { borderLeftColor: '#ff9900' },
+  cardRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cardRowFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 },
+  nomeProd: { fontSize: 16, fontWeight: 'bold', color: '#1f2937', flex: 1, marginRight: 10 },
+  tagData: { fontSize: 12, color: '#6b7280', fontWeight: '500' },
+  detalhes: { fontSize: 13, color: '#4b5563', marginVertical: 6, fontWeight: '500' },
+  divisor: { height: 1, backgroundColor: '#f3f4f6', width: '100%', marginTop: 4 },
+  precoReal: { fontSize: 17, fontWeight: '800', color: '#111827' },
+  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  badgePago: { backgroundColor: '#e6f4ea' },
+  badgePendente: { backgroundColor: '#fff3e0' },
+  statusBadgeText: { fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
+  btnConciliarRapido: { backgroundColor: '#f4faf4', borderWidth: 1, borderColor: '#2e6330', borderRadius: 8, padding: 10, alignItems: 'center', marginTop: 14, borderStyle: 'dashed' },
+  btnConciliarTexto: { color: '#2e6330', fontSize: 13, fontWeight: 'bold' },
 
-  // Estilização da Linha de Botões Operacionais
-  cardActionsRow: { flexDirection: 'row', borderTopWidth: 1, borderColor: '#f0f0f0', backgroundColor: '#fdfdfd' },
-  actionBtn: { flex: 1, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', borderRightWidth: 1, borderColor: '#f0f0f0' },
-  btnConfirmar: { backgroundColor: '#eafaf1' },
-  btnRecibo: { backgroundColor: '#fff' },
-  btnDeletar: { flex: 0.4, backgroundColor: '#fff', borderRightWidth: 0 }, // Botão menor apenas para a lixeira
-  
-  // Textos dos Botões
-  btnActionText: { color: '#2e7d32', fontSize: 13, fontWeight: 'bold' },
-  btnActionTextPDF: { color: '#2e6330', fontSize: 13, fontWeight: 'bold' },
-  btnActionTextDelete: { fontSize: 14 }
+  // ESTILO DO NOVO BOTÃO DE COMPROVANTE
+  btnComprovante: {
+    backgroundColor: '#eef3fe',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#3b82f6',
+    justifyContent: 'center',
+    alignItems: 'center'
+  },
+  btnComprovanteTexto: {
+    color: '#1d4ed8',
+    fontSize: 11,
+    fontWeight: 'bold',
+    textTransform: 'uppercase'
+  }
 });

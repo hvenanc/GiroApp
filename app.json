@@ -1,37 +1,33 @@
 {
   "expo": {
-    "name": "giroApp1",
-    "slug": "giroApp1",
+    "name": "GiroPro",
+    "slug": "giropro",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "splash": {
-      "image": "./assets/splash-icon.png",
+      "image": "./assets/icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#f4f5f7"
     },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.henrique.giropro"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#2e6330"
       },
-      "edgeToEdgeEnabled": true,
-      "package": "com.hvenanc.giroApp1"
+      "package": "com.henrique.giropro"
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
-    },
-    "plugins": [
-      "expo-sqlite"
-    ],
     "extra": {
       "eas": {
-        "projectId": "f2602050-bce6-4460-8b8f-d59b1375b1fb"
+        "projectId": "a935e60f-59b8-460a-a076-83b0f04f3144"
       }
     }
   }

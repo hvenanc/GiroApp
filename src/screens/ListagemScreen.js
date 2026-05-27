@@ -1,211 +1,178 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, FlatList, TouchableOpacity, Image, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useIsFocused } from '@react-navigation/native';
-import { database } from '../services/database';
-import { formatarMoeda } from '../utils/utils';
+import { StyleSheet, Text, View, FlatList, Image, TouchableOpacity, Alert, ActivityIndicator, SafeAreaView } from 'react-native';
+import { useNavigation, useIsFocused } from '@react-navigation/native';
+import { supabase } from '../services/supabaseConfig';
 
-export default function ListagemScreen({ navigation }) {
-  const [produtos, setProdutos] = useState([]);
-  const [totais, setTotais] = useState({ capital: 0, unidades: 0 });
+export default function ListagemScreen() {
+  const navigation = useNavigation();
   const isFocused = useIsFocused();
+  const [produtos, setProdutos] = useState([]);
+  const [carregando, setCarregando] = useState(true);
 
-  const carregarDados = () => {
+  // Recarrega a lista automaticamente sempre que o usuário entra ou volta para esta tela
+  useEffect(() => {
+    if (isFocused) {
+      buscarProdutosDoEstoque();
+    }
+  }, [isFocused]);
+
+  const buscarProdutosDoEstoque = async () => {
     try {
-      const result = database.getAllSync('SELECT * FROM produtos');
-      setProdutos(result);
+      setCarregando(true);
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) return;
+      
+      // Puxa todos os produtos do usuário, ordenando pelos mais recentes primeiro
+      const { data, error } = await supabase
+        .from('produtos')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false });
 
-      let totalCapital = 0;
-      let totalUnidades = 0;
-
-      result.forEach(prod => {
-        const qty = parseInt(prod.quantidade) || 0;
-        totalCapital += ((parseFloat(prod.valor_investido) || 0) + (parseFloat(prod.custo_reparo) || 0)) * qty;
-        totalUnidades += qty;
-      });
-
-      setTotais({ capital: totalCapital, unidades: totalUnidades });
-    } catch (error) {
-      console.error(error);
+      if (error) throw error;
+      setProdutos(data || []);
+    } catch (e) {
+      Alert.alert('Erro ao carregar estoque', e.message);
+    } finally {
+      setCarregando(false);
     }
   };
 
-  useEffect(() => { if (isFocused) carregarDados(); }, [isFocused]);
-
-  // FUNÇÃO QUE REGISTRA A VENDA E BAIXA O ESTOQUE
-  const registrarVendaInstantanea = (produto) => {
-    if (produto.quantidade <= 0) {
-      Alert.alert("Sem Estoque", "Não é possível vender um produto sem unidades disponíveis.");
-      return;
-    }
-
-    Alert.alert(
-      "Confirmar Venda", 
-      `Deseja registrar a venda de 1 un de "${produto.nome}" por ${formatarMoeda(produto.valor_venda)}?`,
-      [
-        { text: "Cancelar", style: "cancel" },
-        { 
-          text: "Confirmar", 
-          onPress: () => {
-            try {
-              // 1. Reduz 1 unidade do estoque no banco
-              const novaQtd = produto.quantidade - 1;
-              database.runSync('UPDATE produtos SET quantidade = ? WHERE id = ?', [novaQtd, produto.id]);
-
-              // 2. Obtém a data formatada de hoje (DD/MM/AAAA)
-              const hoje = new Date();
-              const dataFormatada = `${String(hoje.getDate()).padStart(2, '0')}/${String(hoje.getMonth() + 1).padStart(2, '0')}/${hoje.getFullYear()}`;
-
-              // 3. Insere a venda como Pendente na tabela de vendas
-              database.runSync(
-                `INSERT INTO vendas (id_produto, plataforma, status_pagamento, conta_recebimento, termo_garantia, data_venda, valor_venda_real) 
-                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                [
-                  produto.id, 
-                  produto.local_venda || 'Mercado Livre', 
-                  'Pagamento Pendente', 
-                  'Mercado Pago — Henrique Venâncio dos Santos', 
-                  '', 
-                  dataFormatada, 
-                  produto.valor_venda
-                ]
-              );
-
-              Alert.alert("Sucesso!", "Venda registrada. Verifique a aba de Vendas.", [
-                { text: "OK", onPress: () => carregarDados() }
-              ]);
-
-            } catch (error) {
-              console.error(error);
-              Alert.alert("Erro", "Não foi possível processar a venda.");
-            }
-          }
-        }
-      ]
-    );
-  };
-
-  const renderCardProduto = ({ item }) => {
-    const custosExtras = (parseFloat(item.custo_anuncio) || 0) + (parseFloat(item.custo_frete) || 0) + (parseFloat(item.custo_reparo) || 0);
-    const lucroLiquido = (parseFloat(item.valor_venda) || 0) - (parseFloat(item.valor_investido) || 0) - custosExtras;
-    const quantidade = parseInt(item.quantidade) || 0;
-
-    return (
-      <View style={styles.card}>
-        <TouchableOpacity 
-          onPress={() => navigation.navigate('Cadastro', { produto: item })}
-          activeOpacity={0.7}
-          style={styles.cardToque}
-        >
-          <View style={styles.cardHeader}>
-            {item.imagem ? (
-              <Image source={{ uri: item.imagem }} style={styles.productImg} />
-            ) : (
-              <View style={[styles.productImg, { backgroundColor: '#e9ecef', justifyContent: 'center', alignItems: 'center' }]}>
-                <Text style={{ fontSize: 10, color: '#6c757d', fontWeight: 'bold' }}>S/ FOTO</Text>
-              </View>
-            )}
+  // Função para deletar MANUALMENTE um produto caso o usuário deseje limpar a linha
+  const confirmarExclusaoManual = (id, urlImagem) => {
+    Alert.alert('Excluir Produto', 'Tem certeza de que deseja apagar este item permanentemente do seu estoque?', [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Excluir', style: 'destructive', onPress: async () => {
+          try {
+            const { error } = await supabase.from('produtos').delete().eq('id', id);
+            if (error) throw error;
             
-            <View style={{ flex: 1, marginLeft: 12 }}>
-              <Text style={styles.productName}>{item.nome}</Text>
-              <Text style={styles.localVenda}>{item.local_venda || 'Mercado Livre'} {item.origem_fornecedor ? `• ${item.origem_fornecedor}` : ''}</Text>
-              <View style={styles.badgeRow}>
-                <Text style={[styles.badgeStatus, item.a_caminho === 1 ? styles.badgeAmarelo : styles.badgeVerde]}>
-                  {item.a_caminho === 1 ? "A Caminho" : "Em Estoque"}
-                </Text>
-              </View>
-            </View>
-            <Text style={[styles.badgeEstoque, quantidade === 0 && styles.badgeSemEstoque]}>
-              {quantidade > 0 ? `${quantidade} UN` : 'SEM ESTOQUE'}
-            </Text>
-          </View>
+            // Se o produto tinha uma imagem hospedada no Storage do Supabase, remove o arquivo físico
+            if (urlImagem && !urlImagem.startsWith('http')) {
+              const nomeArquivo = urlImagem.split('/').pop();
+              await supabase.storage.from('produtos').remove([nomeArquivo]);
+            }
+            buscarProdutosDoEstoque();
+          } catch (e) {
+            Alert.alert('Erro ao deletar', e.message);
+          }
+        }}
+    ]);
+  };
 
-          <View style={styles.valoresRow}>
-            <View>
-              <Text style={styles.labelSub}>Custo + Reparo</Text>
-              <Text style={styles.valSub}>{formatarMoeda(parseFloat(item.valor_investido) + (parseFloat(item.custo_reparo) || 0))}</Text>
-            </View>
-            <View style={{ alignItems: 'flex-end' }}>
-              <Text style={styles.labelSub}>Preço Sugerido</Text>
-              <Text style={styles.valSub}>{formatarMoeda(parseFloat(item.valor_venda))}</Text>
-            </View>
-          </View>
-
-          <View style={styles.lucroContainer}>
-            <Text style={styles.labelLucro}>LUCRO LÍQUIDO UNITÁRIO</Text>
-            <Text style={styles.valLucro}>{formatarMoeda(lucroLiquido)}</Text>
-          </View>
-        </TouchableOpacity>
-
-        {/* BOTÃO ADICIONADO: Registrar Venda Operacional */}
-        {quantidade > 0 && (
-          <TouchableOpacity style={styles.btnVender} onPress={() => registrarVendaInstantanea(item)}>
-            <Text style={styles.btnVenderText}>💰 Registrar Venda Deste Item</Text>
-          </TouchableOpacity>
-        )}
+  if (carregando) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color="#2e6330" />
       </View>
     );
-  };
+  }
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safe}>
       <View style={styles.container}>
-        <View style={styles.dashRow}>
-          <View style={styles.dashCard}>
-            <Text style={styles.dashLabel}>CAPITAL EM ESTOQUE</Text>
-            <Text style={styles.dashValue}>{formatarMoeda(totais.capital)}</Text>
-          </View>
-          <View style={styles.dashCard}>
-            <Text style={styles.dashLabel}>UNIDADES TOTAIS</Text>
-            <Text style={styles.dashValue}>{totais.unidades} un</Text>
-          </View>
-        </View>
-
         <FlatList
           data={produtos}
           keyExtractor={(item) => item.id.toString()}
-          renderItem={renderCardProduto}
-          contentContainerStyle={{ paddingBottom: 100 }}
           showsVerticalScrollIndicator={false}
-        />
+          ListEmptyComponent={<Text style={styles.empty}>Nenhum produto em estoque.</Text>}
+          renderItem={({ item }) => {
+            const qtdNum = parseInt(item.quantidade, 10) || 0;
+            const isEsgotado = qtdNum <= 0;
 
-        <TouchableOpacity style={styles.fab} onPress={() => navigation.navigate('Cadastro')}>
-          <Text style={styles.fabText}>+</Text>
-        </TouchableOpacity>
+            return (
+              <View style={styles.itemCard}>
+                {/* Miniatura do Produto */}
+                {item.imagem ? (
+                  <Image source={{ uri: item.imagem }} style={styles.foto} />
+                ) : (
+                  <View style={[styles.foto, styles.semFoto]}>
+                    <Text style={{ fontSize: 24 }}>📦</Text>
+                  </View>
+                )}
+
+                {/* Bloco de Informações Literárias */}
+                <View style={styles.info}>
+                  <Text style={styles.nome} numberOfLines={1}>{item.nome}</Text>
+                  
+                  {/* Regra de Negócio Corrigida: Exibição condicional para itens zerados */}
+                  <Text style={styles.qtd}>
+                    {isEsgotado ? (
+                      <Text style={styles.tagEsgotado}>🚫 ESGOTADO</Text>
+                    ) : (
+                      `Qtd: ${qtdNum}`
+                    )}
+                    {`  |  `}
+                    <Text style={[styles.status, isEsgotado && { color: '#9ca3af' }]}>
+                      {item.status_envio}
+                    </Text>
+                  </Text>
+                  
+                  <Text style={styles.preco}>R$ {parseFloat(item.valor_venda).toFixed(2)}</Text>
+                </View>
+
+                {/* Grade Lateral de Ações Coesas */}
+                <View style={styles.acoes}>
+                  {/* Botão de Venda rápida - Desativado visualmente se estiver esgotado */}
+                  <TouchableOpacity 
+                    onPress={() => !isEsgotado && navigation.navigate('FormVenda', { produto: item })} 
+                    style={[styles.btnAction, styles.btnVender, isEsgotado && styles.btnDesativado]}
+                    disabled={isEsgotado}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={styles.btnIcon}>💰</Text>
+                  </TouchableOpacity>
+
+                  {/* Botão de Edição de Dados */}
+                  <TouchableOpacity 
+                    onPress={() => navigation.navigate('Cadastro', { produto: item })} 
+                    style={[styles.btnAction, styles.btnEditar]}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={styles.btnIcon}>✏️</Text>
+                  </TouchableOpacity>
+
+                  {/* Botão de Exclusão Física no Banco */}
+                  <TouchableOpacity 
+                    onPress={() => confirmarExclusaoManual(item.id, item.imagem)} 
+                    style={[styles.btnAction, styles.btnDeletar]}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={styles.btnIcon}>🗑️</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            );
+          }}
+        />
       </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#f4f5f7' },
-  container: { flex: 1, paddingHorizontal: 15 },
-  dashRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 15, marginTop: 10 },
-  dashCard: { backgroundColor: '#fff', width: '48%', padding: 15, borderRadius: 12, elevation: 1 },
-  dashLabel: { fontSize: 10, color: '#7c7c7c', fontWeight: 'bold', marginBottom: 5 },
-  dashValue: { fontSize: 16, fontWeight: 'bold', color: '#2e6330' },
-  card: { backgroundColor: '#fff', borderRadius: 12, marginBottom: 15, elevation: 2, overflow: 'hidden' },
-  cardToque: { padding: 15 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center' },
-  productImg: { width: 55, height: 55, borderRadius: 8 },
-  productName: { fontSize: 15, fontWeight: 'bold', color: '#1a1a1a' },
-  localVenda: { fontSize: 12, color: '#666', marginTop: 2 },
-  badgeRow: { flexDirection: 'row', marginTop: 4 },
-  badgeStatus: { fontSize: 10, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, fontWeight: 'bold' },
-  badgeVerde: { backgroundColor: '#e2f0d9', color: '#38761d' },
-  badgeAmarelo: { backgroundColor: '#fff3cd', color: '#856404' },
-  badgeEstoque: { fontWeight: 'bold', color: '#2e6330', fontSize: 12, backgroundColor: '#e2f0d9', paddingHorizontal: 6, paddingVertical: 4, borderRadius: 6 },
-  badgeSemEstoque: { backgroundColor: '#fce8e6', color: '#cc0000' },
-  valoresRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 12, borderTopWidth: 1, borderColor: '#f1f1f1', paddingTop: 10 },
-  labelSub: { fontSize: 11, color: '#999' },
-  valSub: { fontSize: 13, fontWeight: 'bold', color: '#333' },
-  lucroContainer: { marginTop: 10, backgroundColor: '#f9fff9', padding: 8, borderRadius: 6, borderWidth: 1, borderColor: '#e2f0d9' },
-  labelLucro: { fontSize: 9, color: '#38761d', fontWeight: 'bold' },
-  valLucro: { fontSize: 14, fontWeight: 'bold', color: '#38761d', marginTop: 2 },
+  safe: { flex: 1, backgroundColor: '#f4f5f7' },
+  container: { flex: 1, paddingHorizontal: 15, paddingTop: 10 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#f4f5f7' },
+  empty: { textAlign: 'center', marginTop: 40, color: '#6b7280', fontSize: 16, fontWeight: '500' },
   
-  // Estilo do Botão de registrar Venda dentro do Card
-  btnVender: { backgroundColor: '#2e6330', padding: 10, alignItems: 'center', borderTopWidth: 1, borderColor: '#e2f0d9' },
-  btnVenderText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  // Estrutura do Item Card (Premium Clean View)
+  itemCard: { backgroundColor: '#fff', padding: 12, borderRadius: 12, flexDirection: 'row', marginBottom: 12, alignItems: 'center', elevation: 1, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.04, shadowRadius: 1 },
+  foto: { width: 75, height: 75, borderRadius: 8, marginRight: 14 },
+  semFoto: { backgroundColor: '#f3f4f6', justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: '#e5e7eb' },
+  info: { flex: 1, justifyContent: 'center' },
+  nome: { fontSize: 16, fontWeight: 'bold', color: '#1f2937', marginBottom: 3 },
+  qtd: { fontSize: 13, color: '#4b5563', fontWeight: '500' },
+  tagEsgotado: { color: '#dc2626', fontWeight: '700', fontSize: 12 },
+  status: { color: '#2e6330', fontWeight: '700', fontSize: 12 },
+  preco: { fontSize: 16, fontWeight: '800', color: '#111827', marginTop: 4 },
   
-  fab: { position: 'absolute', bottom: 20, right: 15, backgroundColor: '#2e6330', width: 56, height: 56, borderRadius: 28, justifyContent: 'center', alignItems: 'center', elevation: 5 }
+  // Bloco de Ações
+  acoes: { flexDirection: 'row', gap: 6, marginLeft: 8 },
+  btnAction: { paddingHorizontal: 10, paddingVertical: 12, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
+  btnVender: { backgroundColor: '#e2f0d9' },
+  btnEditar: { backgroundColor: '#eef3fe' },
+  btnDeletar: { backgroundColor: '#fdeeed' },
+  btnDesativado: { backgroundColor: '#f3f4f6', opacity: 0.4 },
+  btnIcon: { fontSize: 15 }
 });

@@ -1,14 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, TextInput, View, TouchableOpacity, ScrollView, Alert, Image, SafeAreaView } from 'react-native';
+import { StyleSheet, Text, TextInput, View, TouchableOpacity, ScrollView, Alert, Image, SafeAreaView, ActivityIndicator } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import Checkbox from 'expo-checkbox';
 import { Picker } from '@react-native-picker/picker';
-import { useIsFocused } from '@react-navigation/native';
-import { database } from '../services/database';
+import { useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
+import { supabase } from '../services/supabaseConfig';
 
-export default function CadastroScreen({ navigation, route }) {
-  const produtoParaEditar = route.params?.produto;
+export default function CadastroScreen() {
+  const navigation = useNavigation();
+  const route = useRoute();
   const isFocused = useIsFocused();
+
+  // Captura se veio um produto para edição por parâmetro de rota
+  const produtoParaEditar = route.params?.produto;
 
   // Estados dos campos do formulário
   const [nome, setNome] = useState('');
@@ -22,39 +26,49 @@ export default function CadastroScreen({ navigation, route }) {
   const [custoFrete, setCustoFrete] = useState('0');
   const [custoReparo, setCustoReparo] = useState('0');
   const [aCaminho, setACaminho] = useState(false);
-  
-  // Lista de fornecedores do banco
-  const [listaFornecedores, setListaFornecedores] = useState([]);
 
-  // Carrega fornecedores dinamicamente do banco de dados
-  const carregarFornecedores = () => {
+  // Estados de controle operacionais
+  const [listaFornecedores, setListaFornecedores] = useState([]);
+  const [salvando, setSalvando] = useState(false);
+
+  // Carrega a lista de fornecedores cadastrados pelo usuário no Supabase
+  const carregarFornecedores = async () => {
     try {
-      const fornecedoresDoBanco = database.getAllSync('SELECT nome FROM fornecedores ORDER BY nome ASC');
-      setListaFornecedores(fornecedoresDoBanco);
-      
-      // Define o primeiro como padrão se for um novo cadastro
-      if (!produtoParaEditar && fornecedoresDoBanco.length > 0 && !origem) {
-        setOrigem(fornecedoresDoBanco[0].nome);
+      const { data: { user } } = await supabase.auth.getUser();
+
+      const { data, error } = await supabase
+        .from('fornecedores')
+        .select('nome')
+        .eq('user_id', user.id)
+        .order('nome', { ascending: true });
+
+      if (error) throw error;
+
+      setListaFornecedores(data || []);
+
+      // Se for um novo cadastro e existirem fornecedores, define o primeiro como padrão
+      if (!produtoParaEditar && data && data.length > 0 && !origem) {
+        setOrigem(data[0].nome);
       }
     } catch (error) {
-      console.error("Erro ao buscar fornecedores:", error);
+      console.error("Erro ao buscar fornecedores do Supabase:", error.message);
     }
   };
 
-  // Atualiza a lista sempre que a tela ganha foco
+  // Dispara a atualização dos fornecedores sempre que a tela ganha foco
   useEffect(() => {
     if (isFocused) carregarFornecedores();
   }, [isFocused]);
 
-  // Monitora se veio algum produto da listagem para ativar o modo de Edição
+  // Se houver um objeto de produto passado por parâmetro, preenche os campos (Modo Edição)
   useEffect(() => {
     if (produtoParaEditar) {
-      setNome(produtoParaEditar.nome);
+      setNome(produtoParaEditar.nome || '');
       setQuantidade(produtoParaEditar.quantidade?.toString() || '0');
       setOrigem(produtoParaEditar.origem_fornecedor || '');
       setInvestido(produtoParaEditar.valor_investido?.toString() || '0');
       setVenda(produtoParaEditar.valor_venda?.toString() || '0');
-      setImagem(produtoParaEditar.imagem);
+      setImagem(produtoParaEditar.imagem || null);
       setLocalVenda(produtoParaEditar.local_venda || 'Mercado Livre');
       setCustoAnuncio(produtoParaEditar.custo_anuncio?.toString() || '0');
       setCustoFrete(produtoParaEditar.custo_frete?.toString() || '0');
@@ -63,75 +77,85 @@ export default function CadastroScreen({ navigation, route }) {
     }
   }, [produtoParaEditar]);
 
+  // Abre o gerenciador de mídia do smartphone para escolher a imagem do produto
   const selecionarImagem = async () => {
     let result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.5,
+      quality: 0.6,
     });
     if (!result.canceled) setImagem(result.assets[0].uri);
   };
 
-  const salvar = () => {
+  // Envia a foto local e grava/atualiza o registro no banco PostgreSQL do Supabase
+  const salvarProduto = async () => {
     if (!nome || !investido || !venda) {
-      Alert.alert("Campos obrigatórios", "Por favor, preencha o Nome, Valor Investido e Preço de Venda.");
+      Alert.alert("Campos Obrigatórios", "Por favor, preencha o Nome, Custo Unitário e Preço de Venda.");
       return;
     }
 
-    const params = [
-      nome, 
-      parseInt(quantidade) || 0, 
-      aCaminho ? "A Caminho" : "Em Estoque", 
-      origem, 
-      parseFloat(investido) || 0, 
-      parseFloat(venda) || 0, 
-      imagem, 
-      localVenda, 
-      parseFloat(custoAnuncio) || 0, 
-      parseFloat(custoFrete) || 0, 
-      parseFloat(custoReparo) || 0, 
-      aCaminho ? 1 : 0
-    ];
-
     try {
-      if (produtoParaEditar) {
-        database.runSync(
-          `UPDATE produtos SET nome=?, quantidade=?, status_envio=?, origem_fornecedor=?, 
-           valor_investido=?, valor_venda=?, imagem=?, local_venda=?, custo_anuncio=?, 
-           custo_frete=?, custo_reparo=?, a_caminho=? WHERE id = ?`,
-          [...params, produtoParaEditar.id]
-        );
-      } else {
-        database.runSync(
-          `INSERT INTO produtos (nome, quantidade, status_envio, origem_fornecedor, valor_investido, 
-           valor_venda, imagem, local_venda, custo_anuncio, custo_frete, custo_reparo, a_caminho) 
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-          params
-        );
-      }
-      navigation.goBack();
-    } catch (e) {
-      console.error(e);
-      Alert.alert("Erro", "Não foi possível salvar o produto.");
-    }
-  };
+      setSalvando(true);
 
-  const deletar = () => {
-    Alert.alert("Excluir Produto", "Tem certeza que deseja apagar permanentemente?", [
-      { text: "Cancelar", style: "cancel" },
-      { text: "Excluir", style: "destructive", onPress: () => {
-        database.runSync('DELETE FROM produtos WHERE id = ?', [produtoParaEditar.id]);
-        navigation.goBack();
-      }}
-    ]);
+      // 1. Captura o usuário logado
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+
+      if (authError || !authData.user) {
+        console.error("Erro de Autenticação no Supabase:", authError);
+        Alert.alert("Sessão Expirada", "Usuário não identificado. Por favor, saia do app e faça o login novamente.");
+        setSalvando(false);
+        return;
+      }
+
+      const user = authData.user;
+      let urlImagemFinal = imagem;
+
+      // ... (Mantenha o bloco de upload da imagem igual) ...
+
+      // 2. Monta o objeto (Adicione este console.log para ver o ID no terminal)
+      const dadosProduto = {
+        user_id: user.id, // <--- ESTE ID PRECISA SER VÁLIDO
+        nome,
+        quantidade: parseInt(quantidade) || 0,
+        status_envio: aCaminho ? "A Caminho" : "Em Estoque",
+        origem_fornecedor: origem || "Estoque Próprio",
+        valor_investido: parseFloat(investido) || 0,
+        valor_venda: parseFloat(venda) || 0,
+        imagem: urlImagemFinal || "",
+        local_venda: localVenda || "Mercado Livre",
+        custo_anuncio: parseFloat(custoAnuncio) || 0,
+        custo_frete: parseFloat(custoFrete) || 0,
+        custo_reparo: parseFloat(custoReparo) || 0,
+        a_caminho: aCaminho ? 1 : 0
+      };
+
+      //console.log("DADOS ENVIADOS AO SUPABASE:", JSON.stringify(dadosProduto, null, 2));
+
+      if (produtoParaEditar) {
+        const { error } = await supabase.from('produtos').update(dadosProduto).eq('id', produtoParaEditar.id);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('produtos').insert([dadosProduto]);
+        if (error) throw error;
+      }
+
+      Alert.alert("Sucesso", "Produto cadastrado!", [
+        { text: "OK", onPress: () => navigation.goBack() }
+      ]);
+    } catch (e) {
+      console.error("Erro completo capturado:", e);
+      Alert.alert("Falha Operacional", e.message || "Erro desconhecido.");
+    } finally {
+      setSalvando(false);
+    }
   };
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.scrollContainer} showsVerticalScrollIndicator={false}>
-        
-        {/* Seletor de Foto */}
+
+        {/* Caixa de Seleção de Foto */}
         <TouchableOpacity style={styles.imagePicker} onPress={selecionarImagem}>
           {imagem ? (
             <Image source={{ uri: imagem }} style={styles.imgPreview} />
@@ -140,94 +164,93 @@ export default function CadastroScreen({ navigation, route }) {
           )}
         </TouchableOpacity>
 
-        {/* Nome do Produto */}
+        {/* Informações Básicas */}
         <View style={styles.inputGroup}>
           <Text style={styles.inputLabel}>Nome do Produto</Text>
-          <TextInput style={styles.inputField} placeholder="Ex: iPhone 13 128GB Branco" placeholderTextColor="#a0a0a0" value={nome} onChangeText={setNome} />
+          <TextInput style={styles.inputField} placeholder="Ex: iPhone 14 Pro Max 256GB" value={nome} onChangeText={setNome} />
         </View>
-        
-        {/* Quantidade e Checkbox A Caminho */}
+
         <View style={styles.row}>
           <View style={[styles.inputGroup, { flex: 1, marginBottom: 0 }]}>
             <Text style={styles.inputLabel}>Qtd em Estoque</Text>
-            <TextInput style={styles.inputField} keyboardType="numeric" placeholder="1" placeholderTextColor="#a0a0a0" value={quantidade} onChangeText={setQuantidade} />
+            <TextInput style={styles.inputField} keyboardType="numeric" value={quantidade} onChangeText={setQuantidade} />
           </View>
-          
+
           <View style={styles.checkboxContainer}>
             <Checkbox value={aCaminho} onValueChange={setACaminho} color={aCaminho ? '#2e6330' : undefined} />
             <Text style={styles.checkboxText}>A caminho?</Text>
           </View>
         </View>
 
-        {/* RÓTULO ALTERADO: Origem / Fornecedor Dinâmico */}
+        {/* Fornecedor Relacional */}
         <View style={styles.inputGroup}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
             <Text style={[styles.inputLabel, { marginBottom: 0 }]}>Origem / Fornecedor</Text>
-            <TouchableOpacity onPress={() => navigation.navigate('Fornecedores')}>
-              <Text style={styles.btnGerenciarText}>+ Adicionar Novo</Text>
-            </TouchableOpacity>
+            <TouchableOpacity onPress={() => navigation.navigate('Home', { screen: 'FornecedoresTab' })}>
+  <Text style={styles.btnLinkText}>+ Adicionar Novo</Text>
+</TouchableOpacity>
           </View>
           <View style={styles.pickerContainer}>
             <Picker selectedValue={origem} onValueChange={(item) => setOrigem(item)}>
               {listaFornecedores.map((forn, idx) => (
                 <Picker.Item key={idx} label={forn.nome} value={forn.nome} />
               ))}
+              {listaFornecedores.length === 0 && (
+                <Picker.Item label="Nenhum fornecedor ativo" value="" />
+              )}
             </Picker>
           </View>
         </View>
 
-        {/* Canal de Venda Principal */}
+        {/* Marketplace / Canal de Destino */}
         <View style={styles.inputGroup}>
           <Text style={styles.inputLabel}>Canal de Venda Principal</Text>
           <View style={styles.pickerContainer}>
             <Picker selectedValue={localVenda} onValueChange={(item) => setLocalVenda(item)}>
               <Picker.Item label="Mercado Livre" value="Mercado Livre" />
               <Picker.Item label="Shopee" value="Shopee" />
-              <Picker.Item label="Loja Física" value="Loja Física" />
-              <Picker.Item label="Outros" value="Outros" />
+              <Picker.Item label="Loja Física / Particular" value="Loja Física" />
+              <Picker.Item label="Instagram Direct" value="Instagram Direct" />
             </Picker>
           </View>
         </View>
 
-        <Text style={styles.sectionTitle}>Custos e Precificação</Text>
+        <Text style={styles.sectionTitle}>Custos e Margem de Lucro</Text>
 
         <View style={styles.inputGroup}>
           <Text style={styles.inputLabel}>Valor de Custo Unitário (R$)</Text>
-          <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#a0a0a0" value={investido} onChangeText={setInvestido} />
+          <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" value={investido} onChangeText={setInvestido} />
         </View>
 
         <View style={styles.inputGroup}>
           <Text style={styles.inputLabel}>Preço de Venda Unitário (R$)</Text>
-          <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#a0a0a0" value={venda} onChangeText={setVenda} />
+          <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" value={venda} onChangeText={setVenda} />
         </View>
-        
+
         <View style={styles.row}>
           <View style={[styles.inputGroup, { flex: 1, marginBottom: 0 }]}>
-            <Text style={styles.inputLabel}>Tarifa Anúncio (R$)</Text>
-            <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#a0a0a0" value={custoAnuncio} onChangeText={setCustoAnuncio} />
+            <Text style={styles.inputLabel}>Comissão Canal (R$)</Text>
+            <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" value={custoAnuncio} onChangeText={setCustoAnuncio} />
           </View>
           <View style={[styles.inputGroup, { flex: 1, marginLeft: 12, marginBottom: 0 }]}>
             <Text style={styles.inputLabel}>Custo Frete (R$)</Text>
-            <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#a0a0a0" value={custoFrete} onChangeText={setCustoFrete} />
+            <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" value={custoFrete} onChangeText={setCustoFrete} />
           </View>
         </View>
 
         <View style={[styles.inputGroup, { marginTop: 15 }]}>
-          <Text style={styles.inputLabel}>Custos Extras / Reparo (R$)</Text>
-          <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" placeholderTextColor="#a0a0a0" value={custoReparo} onChangeText={setCustoReparo} />
+          <Text style={styles.inputLabel}>Custos de Manutenção / Reparos (R$)</Text>
+          <TextInput style={styles.inputField} keyboardType="numeric" placeholder="0.00" value={custoReparo} onChangeText={setCustoReparo} />
         </View>
 
-        <View style={styles.buttonGroup}>
-          <TouchableOpacity style={styles.btnSalvar} onPress={salvar}>
+        {/* Botão de Envio de Dados */}
+        <TouchableOpacity style={styles.btnSalvar} onPress={salvarProduto} disabled={salvando}>
+          {salvando ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
             <Text style={styles.btnText}>{produtoParaEditar ? 'Salvar Alterações' : 'Cadastrar Produto'}</Text>
-          </TouchableOpacity>
-
-          {produtoParaEditar && (
-            <TouchableOpacity style={styles.btnExcluir} onPress={deletar}>
-              <Text style={styles.btnTextExcluir}>Excluir Produto</Text>
-            </TouchableOpacity>
           )}
-        </View>
+        </TouchableOpacity>
 
       </ScrollView>
     </SafeAreaView>
@@ -237,7 +260,7 @@ export default function CadastroScreen({ navigation, route }) {
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#fff' },
   scrollContainer: { padding: 20, paddingBottom: 60 },
-  imagePicker: { height: 160, backgroundColor: '#f8f9fa', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginBottom: 25, overflow: 'hidden', borderWidth: 1, borderColor: '#ccc', borderStyle: 'dashed' },
+  imagePicker: { height: 160, backgroundColor: '#f8f9fa', borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginBottom: 25, borderWidth: 1, borderColor: '#ccc', borderStyle: 'dashed' },
   imagePickerText: { color: '#666', fontWeight: '500' },
   imgPreview: { width: '100%', height: '100%' },
   inputGroup: { marginBottom: 18 },
@@ -247,11 +270,8 @@ const styles = StyleSheet.create({
   checkboxContainer: { flexDirection: 'row', alignItems: 'center', marginLeft: 20, height: 44, justifyContent: 'center' },
   checkboxText: { marginLeft: 8, fontWeight: '500', color: '#333' },
   pickerContainer: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, backgroundColor: '#fff', overflow: 'hidden' },
-  btnGerenciarText: { color: '#0056b3', fontSize: 12, fontWeight: 'bold' },
+  btnLinkText: { color: '#0056b3', fontSize: 12, fontWeight: 'bold' },
   sectionTitle: { fontSize: 16, fontWeight: 'bold', marginTop: 15, marginBottom: 15, color: '#2e6330', borderBottomWidth: 1, borderColor: '#e2f0d9', paddingBottom: 5 },
-  buttonGroup: { marginTop: 25 },
-  btnSalvar: { backgroundColor: '#2e6330', padding: 15, borderRadius: 8, alignItems: 'center', marginBottom: 12, elevation: 1 },
-  btnExcluir: { backgroundColor: '#fff', padding: 15, borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: '#dc3545' },
-  btnText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-  btnTextExcluir: { color: '#dc3545', fontWeight: 'bold', fontSize: 16 }
+  btnSalvar: { backgroundColor: '#2e6330', padding: 15, borderRadius: 8, alignItems: 'center', marginTop: 25, elevation: 1, height: 52, justifyContent: 'center' },
+  btnText: { color: '#fff', fontWeight: 'bold', fontSize: 16 }
 });
